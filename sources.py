@@ -94,14 +94,24 @@ def _clean(name):
 LENS_HINT = re.compile(r"\b(\d{1,3}(?:-\d{1,3})?\s?mm)\b|\blens\b|f/?\d", re.I)
 CAM_HINT  = re.compile(r"\b(a7r?[civx]+|a7c|a9|a1\b|a6\d00|zv-?e?\d+|fx\d+|"
                        r"alpha|mirrorless|cinema camera|body only)\b", re.I)
-ACC_HINT  = re.compile(r"\b(microphone|memory card|card reader|flash|grip|battery|"
-                       r"charger|cage|filter|tripod|bag|strap|adapter|remote|"
-                       r"headphone|speaker|monitor|gimbal|cleaning|cap|"
-                       r"gp-vpt|gp-|vct-|ecm-)\b", re.I)
+ACC_HINT  = re.compile(r"\b(microphone|memory card|sd card|card reader|flash\b|speedlite|"
+    r"grip|battery|charger|cage|filter|tripod|monopod|bag|backpack|pouch|strap|adapter|"
+    r"remote|headphone|speaker|monitor|gimbal|stabilizer|cleaning|lens cap|"
+    r"cover|case|\brig\b|bracket|\bfan\b|cooling|\bhood\b|clamp|\bdock\b|skin|protector|"
+    r"holder|baseplate|l-bracket|follow focus|matte box|teleconverter|extension tube|"
+    r"shooting grip|gp-vpt|gp-|vct-|ecm-|"
+    r"godox|smallrig|ulanzi|nisi|easycover|generic|tilta|neewer|joby|manfrotto|hahnel|"
+    r"peak design|saramonic|boya|sandisk|lexar|benro|aputure|nanlite|zhiyun|hollyland|"
+    r"\brode\b|insta360|jjc|sennheiser)\b", re.I)
+
+ACC_CAT = ("accessor","bag","flash","tripod","support","stabil","audio",
+           "microphone","memory","storage","cleaning","battery","charger","gimbal")
 
 def classify(name, cat=""):
     nm = name.lower(); cl = cat.lower()
     if ACC_HINT.search(name):
+        return "Other"
+    if any(w in cl for w in ACC_CAT):          # iCam labels accessories 'Camera Accessories' etc.
         return "Other"
     cam_name = bool(CAM_HINT.search(name)) or any(w in nm for w in
                 ("mirrorless","cinema camera","camcorder","xdcam","nxcam"))
