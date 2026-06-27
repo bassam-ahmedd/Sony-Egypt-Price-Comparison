@@ -25,20 +25,31 @@ def _fallback_key(r):
     return "~" + r["type"][0].lower() + ":" + base
 
 def collect():
+    import time, collections as _c
     rows = []
     fetchers = dict(sources.ALL_FETCHERS)
     zk = os.environ.get("ZENROWS_KEY")
     if zk:
         fetchers["icam"] = lambda: sources.fetch_icam(zk)
     for name, fn in fetchers.items():
-        try:
-            rows += fn()
-        except Exception as e:
-            print(f"[warn] {name} failed: {e}", file=sys.stderr)
+        got = None
+        for attempt in range(1, 4):                 # up to 3 tries per store
+            try:
+                got = fn()
+                break
+            except Exception as e:
+                print(f"[warn] {name} attempt {attempt}/3 failed: {e}", file=sys.stderr)
+                time.sleep(5 * attempt)
+        if got:
+            rows += got
+        else:
+            print(f"[error] {name} returned no data after retries", file=sys.stderr)
     rows = [r for r in rows if not _is_junk(r["name"])]
     for r in rows:
         r["key"] = match.canonical(r) or _fallback_key(r)
-    return rows
+    stores_ok = {s for s in _c.Counter(r["store"] for r in rows)}
+    print(f"stores with data: {sorted(stores_ok)} ({len(stores_ok)})")
+    return rows, stores_ok
 
 def pick_best_per_store(group):
     """If a store lists the same model twice, keep the in-stock / cheapest one."""
@@ -136,7 +147,12 @@ def main():
                 print(f"[skip] Cairo local hour is {hr}, not 10. Exiting."); return
         except Exception as e:
             print(f"[warn] tz check failed ({e}); proceeding.")
-    rows = collect()
+    rows, stores_ok = collect()
+    MIN_STORES = 4   # iCam + the 5 open stores = 6; refuse to publish a gutted run
+    if len(stores_ok) < MIN_STORES:
+        print(f"[abort] only {len(stores_ok)} stores returned data (< {MIN_STORES}). "
+              f"Keeping the existing sheet untouched.", file=sys.stderr)
+        sys.exit(1)
     cams = build_wide(rows, "Camera")
     lens = build_wide(rows, "Lens")
     print(f"cameras matched models: {len(cams[1])} | lenses: {len(lens[1])}")
