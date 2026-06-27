@@ -1,4 +1,4 @@
-name: Sony Price Comparison (daily 10:00 Cairo)
+name: Sony Egypt Price Comparison
 
 on:
   schedule:
