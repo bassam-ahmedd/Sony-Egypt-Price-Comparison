@@ -33,13 +33,13 @@ def collect():
         fetchers["icam"] = lambda: sources.fetch_icam(zk)
     for name, fn in fetchers.items():
         got = None
-        for attempt in range(1, 4):                 # up to 3 tries per store
+        for attempt in range(1, 3):                 # 2 tries per store (ZenRows fallback is inside)
             try:
                 got = fn()
                 break
             except Exception as e:
-                print(f"[warn] {name} attempt {attempt}/3 failed: {e}", file=sys.stderr)
-                time.sleep(5 * attempt)
+                print(f"[warn] {name} attempt {attempt}/2 failed: {e}", file=sys.stderr)
+                time.sleep(3)
         if got:
             rows += got
         else:
