@@ -10,7 +10,9 @@ def _norm(name):
     n = re.sub(r"\bALPHA\s+(\d)", r"A\1", n)        # ALPHA 7R -> A7R
     n = re.sub(r"\bMARK\s+", "", n)                  # MARK II -> II
     n = re.sub(r"\bM2\b", "II", n)
-    n = re.sub(r"\bF\s*/?\s*(\d)", r"F\1", n)        # F / 2.8 -> F2.8 ; f/1.8 -> F1.8
+    n = re.sub(r"(\d{1,3})\s+(\d{1,3})\s?MM", r"\1-\2MM", n)   # 16 35MM -> 16-35MM
+    n = re.sub(r"\bF\s*[-/]?\s*(\d)", r"F\1", n)     # f / 2.8 | f-2.8 | f/1.8 -> F2.8
+    n = re.sub(r"\bG\s+M\b", "GM", n)                # G M -> GM
     return n
 
 def camera_key(name):
@@ -45,6 +47,8 @@ def camera_key(name):
 def lens_key(name):
     n = _norm(name)
     fm = re.search(r"(\d{1,3}(?:-\d{1,3})?)\s?MM?\b", n)   # tolerate single 'm' typo
+    if not fm:
+        fm = re.search(r"(\d{1,3}-\d{1,3})\s*F\d", n)      # '50-150 F2' (mm omitted)
     if not fm: return None
     focal = fm.group(1)
     am = re.search(r"F(\d{1,2}(?:\.\d)?(?:-\d{1,2}(?:\.\d)?)?)", n)
