@@ -4,14 +4,24 @@ Each fetcher returns a list of dicts:
   {store, name, type, price (float|None), currency, in_stock (bool|None), url, raw_cat}
 """
 import re, requests, html
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 HEADERS = {"User-Agent": UA, "Accept": "application/json"}
 TIMEOUT = 40
 
+# Session with automatic retries: survives transient DNS/connection blips and 5xx
+SESSION = requests.Session()
+_retry = Retry(total=4, connect=4, read=3, backoff_factor=2,
+               status_forcelist=(429, 500, 502, 503, 504),
+               allowed_methods=frozenset(["GET"]))
+SESSION.mount("https://", HTTPAdapter(max_retries=_retry))
+SESSION.mount("http://", HTTPAdapter(max_retries=_retry))
+
 def _get(url, **kw):
-    return requests.get(url, headers=HEADERS, timeout=TIMEOUT, **kw)
+    return SESSION.get(url, headers=HEADERS, timeout=TIMEOUT, **kw)
 
 def _clean(name):
     return html.unescape(name or "").strip()
@@ -117,7 +127,7 @@ def fetch_kareem(brand_id=8697):
     out, page = [], 1
     while True:
         url = f"https://kareemstores.com/en/products?brand_id={brand_id}&page={page}"
-        r = requests.get(url, headers={"User-Agent": UA}, timeout=TIMEOUT)
+        r = SESSION.get(url, headers={"User-Agent": UA}, timeout=TIMEOUT)
         m = STATE_RE.search(r.text)
         if not m: break
         state = json.loads(m.group(1))
@@ -158,7 +168,7 @@ def fetch_icam(zenrows_key=None):
         from urllib.parse import urlencode
         full = target + "?" + urlencode(params)
         z = {"url": full, "apikey": zenrows_key, "js_render": "true"}
-        r = requests.get("https://api.zenrows.com/v1/", params=z, timeout=90)
+        r = SESSION.get("https://api.zenrows.com/v1/", params=z, timeout=90)
         return r
     # 1) resolve Sony brand id
     rb = zget("https://icamstore.net/wp-json/wc/store/v1/products/brands", {"per_page":100})
