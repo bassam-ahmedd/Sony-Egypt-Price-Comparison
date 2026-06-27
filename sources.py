@@ -24,16 +24,37 @@ _retry = Retry(total=2, connect=2, read=2, backoff_factor=1,
 SESSION.mount("https://", HTTPAdapter(max_retries=_retry))
 SESSION.mount("http://", HTTPAdapter(max_retries=_retry))
 
-def _zenrows(full_url, js=False):
+def _zen_json(full_url, js, premium):
     z = {"url": full_url, "apikey": ZENROWS_KEY}
     if js: z["js_render"] = "true"
-    return SESSION.get("https://api.zenrows.com/v1/", params=z, timeout=90)
+    if premium: z["premium_proxy"] = "true"
+    try:
+        r = SESSION.get("https://api.zenrows.com/v1/", params=z, timeout=120)
+        if r.status_code == 200:
+            d = r.json()
+            if isinstance(d, (list, dict)):
+                return d
+    except Exception:
+        pass
+    return None
 
-def fetch_json(base_url, params=None, cloudflare=False):
-    """Return parsed JSON. Direct first; ZenRows fallback. Raises on total failure."""
+def _zen_text(full_url, js, premium):
+    z = {"url": full_url, "apikey": ZENROWS_KEY}
+    if js: z["js_render"] = "true"
+    if premium: z["premium_proxy"] = "true"
+    try:
+        r = SESSION.get("https://api.zenrows.com/v1/", params=z, timeout=120)
+        if r.status_code == 200 and r.text:
+            return r.text
+    except Exception:
+        pass
+    return None
+
+def fetch_json(base_url, params=None, protected=False):
+    """Return parsed JSON list/dict. Direct first (clean sites); ZenRows escalation.
+    protected=True sites (Cloudflare/WAF) skip direct and use JS render + residential proxy."""
     full = base_url + (("?" + urlencode(params)) if params else "")
-    # direct (skip for known-Cloudflare endpoints)
-    if not cloudflare:
+    if not protected:
         try:
             r = SESSION.get(full, headers=HEADERS, timeout=TIMEOUT)
             if r.status_code == 200:
@@ -42,15 +63,16 @@ def fetch_json(base_url, params=None, cloudflare=False):
                     return data
         except Exception:
             pass
-    # ZenRows fallback
     if ZENROWS_KEY:
-        r = _zenrows(full, js=cloudflare)
-        r.raise_for_status()
-        return r.json()
-    raise RuntimeError(f"direct fetch failed and no ZENROWS_KEY: {base_url}")
+        attempts = [(True, True)] if protected else [(False, False), (True, True)]
+        for js, prem in attempts:
+            d = _zen_json(full, js, prem)
+            if d is not None:
+                return d
+    raise RuntimeError(f"all fetch strategies failed: {base_url}")
 
-def fetch_text(url, cloudflare=False):
-    if not cloudflare:
+def fetch_text(url, protected=False):
+    if not protected:
         try:
             r = SESSION.get(url, headers={"User-Agent": UA}, timeout=TIMEOUT)
             if r.status_code == 200 and r.text:
@@ -58,10 +80,12 @@ def fetch_text(url, cloudflare=False):
         except Exception:
             pass
     if ZENROWS_KEY:
-        r = _zenrows(url, js=cloudflare)
-        r.raise_for_status()
-        return r.text
-    raise RuntimeError(f"direct fetch failed and no ZENROWS_KEY: {url}")
+        attempts = [(True, True)] if protected else [(False, False), (True, True)]
+        for js, prem in attempts:
+            t = _zen_text(url, js, prem)
+            if t is not None:
+                return t
+    raise RuntimeError(f"all fetch strategies failed: {url}")
 
 def _clean(name):
     return html.unescape(name or "").strip()
@@ -93,13 +117,13 @@ def classify(name, cat=""):
     return "Other"
 
 # ---------------------------------------------------------------- WooCommerce
-def woo(store, base, *, category=None, brand=None, cloudflare=False):
+def woo(store, base, *, category=None, brand=None, protected=False):
     out, page = [], 1
     while True:
         params = {"per_page": 100, "page": page}
         if category: params["category"] = category
         if brand:    params["brand"] = brand
-        items = fetch_json(f"{base}/wp-json/wc/store/v1/products", params, cloudflare=cloudflare)
+        items = fetch_json(f"{base}/wp-json/wc/store/v1/products", params, protected=protected)
         if not isinstance(items, list) or not items:
             break
         for p in items:
@@ -120,8 +144,8 @@ def woo(store, base, *, category=None, brand=None, cloudflare=False):
     return out
 
 def fetch_shams():
-    return (woo("shams", "https://www.shams-stores.com", category=116) +
-            woo("shams", "https://www.shams-stores.com", category=167))
+    return (woo("shams", "https://www.shams-stores.com", category=116, protected=True) +
+            woo("shams", "https://www.shams-stores.com", category=167, protected=True))
 
 def fetch_cameratk():
     return (woo("cameratk", "https://cameratk.com", category=43) +
@@ -204,7 +228,7 @@ def fetch_icam(zenrows_key=None):
     sony_id = None
     try:
         for b in fetch_json("https://icamstore.net/wp-json/wc/store/v1/products/brands",
-                            {"per_page":100}, cloudflare=True):
+                            {"per_page":100}, protected=True):
             if isinstance(b, dict) and "son" in b.get("name","").lower():
                 sony_id = b["id"]; break
     except Exception:
@@ -214,7 +238,7 @@ def fetch_icam(zenrows_key=None):
     while True:
         try:
             items = fetch_json("https://icamstore.net/wp-json/wc/store/v1/products",
-                               {"per_page":100,"page":page,"brand":sony_id}, cloudflare=True)
+                               {"per_page":100,"page":page,"brand":sony_id}, protected=True)
         except Exception:
             break
         if not isinstance(items, list) or not items: break
