@@ -1,0 +1,25 @@
+name: Sony Price Comparison (daily 10:00 Cairo)
+
+on:
+  schedule:
+    - cron: '0 7 * * *'    # 10:00 Cairo during DST (Apr–Oct)
+    - cron: '0 8 * * *'    # 10:00 Cairo standard time (Oct–Apr)
+  workflow_dispatch:        # manual run (ignores the 10AM gate)
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -r requirements.txt
+      - name: Write service account
+        run: echo '${{ secrets.GOOGLE_CREDS_JSON }}' > service_account.json
+      - name: Run comparison
+        env:
+          SHEET_ID:    ${{ secrets.SHEET_ID }}
+          ZENROWS_KEY: ${{ secrets.ZENROWS_KEY }}
+          GOOGLE_CREDS: service_account.json
+          ENFORCE_CAIRO_10AM: ${{ github.event_name == 'schedule' && '1' || '0' }}
+        run: python main.py
