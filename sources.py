@@ -64,7 +64,7 @@ def fetch_json(base_url, params=None, protected=False):
         except Exception:
             pass
     if ZENROWS_KEY:
-        attempts = [(True, True)] if protected else [(False, False), (True, True)]
+        attempts = [(False, True), (True, True)] if protected else [(False, False), (True, True)]
         for js, prem in attempts:
             d = _zen_json(full, js, prem)
             if d is not None:
@@ -221,96 +221,42 @@ def fetch_kareem(brand_id=8697):
 
 # ---------------------------------------------------------------- iCam (Cloudflare -> ZenRows)
 def fetch_icam(zenrows_key=None):
+    """iCam (Cloudflare). Store API works via ZenRows but its brand taxonomy is empty,
+    so pull Sony products via the API search and filter by name."""
     global ZENROWS_KEY
     if zenrows_key: ZENROWS_KEY = zenrows_key
     if not ZENROWS_KEY: return []
     import sys
-
-    # --- diagnostic probe: what does ZenRows actually return for iCam? ---
-    probe_url = "https://icamstore.net/wp-json/wc/store/v1/products/brands?per_page=100"
-    for js, prem in [(True, True)]:
-        z = {"url": probe_url, "apikey": ZENROWS_KEY, "js_render":"true", "premium_proxy":"true"}
-        try:
-            r = SESSION.get("https://api.zenrows.com/v1/", params=z, timeout=120)
-            print(f"[icam-probe] storeAPI status={r.status_code} "
-                  f"body[:160]={r.text[:160]!r}", file=sys.stderr)
-        except Exception as e:
-            print(f"[icam-probe] storeAPI error: {e}", file=sys.stderr)
-
-    # --- attempt 1: WooCommerce Store API via ZenRows ---
-    sony_id = None
-    try:
-        for b in fetch_json("https://icamstore.net/wp-json/wc/store/v1/products/brands",
-                            {"per_page":100}, protected=True):
-            if isinstance(b, dict) and "son" in b.get("name","").lower():
-                sony_id = b["id"]; break
-    except Exception as e:
-        print(f"[icam] brands lookup failed: {e}", file=sys.stderr)
-    if sony_id:
-        out, page = [], 1
-        while True:
-            try:
-                items = fetch_json("https://icamstore.net/wp-json/wc/store/v1/products",
-                                   {"per_page":100,"page":page,"brand":sony_id}, protected=True)
-            except Exception:
-                break
-            if not isinstance(items, list) or not items: break
-            for p in items:
-                if not isinstance(p, dict): continue
-                cats = ", ".join(c.get("name","") for c in p.get("categories",[]))
-                price = p.get("prices",{}).get("price")
-                try: price = float(price) if price not in (None,"") else None
-                except: price = None
-                if price == 0: price = None
-                out.append(dict(store="icam", name=_clean(p.get("name")),
-                    type=classify(_clean(p.get("name")), cats), price=price, currency="EGP",
-                    in_stock=p.get("is_in_stock"), url=p.get("permalink"), raw_cat=cats))
-            if len(items) < 100: break
-            page += 1
-        if out:
-            print(f"[icam] store API ok: {len(out)} products", file=sys.stderr)
-            return out
-
-    # --- attempt 2: parse the HTML Sony brand page (the proven approach) ---
-    print("[icam] store API empty -> trying HTML brand page", file=sys.stderr)
-    out = _icam_html()
-    print(f"[icam] HTML parse: {len(out)} products", file=sys.stderr)
-    return out
-
-def _icam_html():
-    """Scrape icamstore Sony brand pages (WooCommerce markup) through ZenRows."""
-    import sys
-    out, page = [], 1
+    out, page, seen = [], 1, set()
     while True:
-        url = f"https://icamstore.net/brand/sony/page/{page}/" if page > 1 \
-              else "https://icamstore.net/brand/sony/"
         try:
-            t = fetch_text(url, protected=True)
+            items = fetch_json("https://icamstore.net/wp-json/wc/store/v1/products",
+                               {"per_page":100, "page":page, "search":"sony"}, protected=True)
         except Exception as e:
-            print(f"[icam-html] fetch failed p{page}: {e}", file=sys.stderr); break
-        # each product card
-        cards = re.findall(r"<li[^>]*class=\"[^\"]*\bproduct\b[^\"]*\"[^>]*>(.*?)</li>", t, re.S)
-        if not cards: break
-        found = 0
-        for c in cards:
-            mname = re.search(r"woocommerce-loop-product__title[^>]*>(.*?)<", c, re.S) or \
-                    re.search(r"<h2[^>]*>(.*?)<", c, re.S) or re.search(r"<h3[^>]*>(.*?)<", c, re.S)
-            murl  = re.search(r"<a[^>]+href=\"([^\"]+)\"", c)
-            if not mname or not murl: continue
-            name = _clean(re.sub(r"<[^>]+>", "", mname.group(1)))
-            if not name: continue
-            mprice = re.findall(r"woocommerce-Price-amount[^>]*>.*?([\d.,]{2,})", c, re.S)
-            price = None
-            if mprice:
-                try: price = float(mprice[-1].replace(",", "").replace(".", "") or 0) or None
-                except: price = None
-            in_stock = "outofstock" not in c.lower()
+            print(f"[icam] search fetch failed p{page}: {e}", file=sys.stderr)
+            break
+        if not isinstance(items, list) or not items:
+            break
+        for p in items:
+            if not isinstance(p, dict): continue
+            name = _clean(p.get("name"))
+            if "sony" not in name.lower():        # search can return loose matches
+                continue
+            pid = p.get("id")
+            if pid in seen: continue
+            seen.add(pid)
+            cats = ", ".join(c.get("name","") for c in p.get("categories",[]))
+            price = p.get("prices",{}).get("price")
+            try: price = float(price) if price not in (None,"") else None
+            except: price = None
+            if price == 0: price = None
             out.append(dict(store="icam", name=name,
-                type=classify(name, ""), price=price, currency="EGP",
-                in_stock=in_stock, url=murl.group(1), raw_cat="brand/sony"))
-            found += 1
-        if found == 0 or page > 15: break
+                type=classify(name, cats), price=price, currency="EGP",
+                in_stock=p.get("is_in_stock"), url=p.get("permalink"), raw_cat=cats))
+        if len(items) < 100: break
         page += 1
+        if page > 15: break
+    print(f"[icam] sony products via search: {len(out)}", file=sys.stderr)
     return out
 
 ALL_FETCHERS = {
