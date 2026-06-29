@@ -244,25 +244,30 @@ def fetch_kareem(brand_id=8697):
 # ---------------------------------------------------------------- iCam (Cloudflare -> ZenRows)
 def _icam_category_id(slug):
     """Resolve a WooCommerce category slug -> numeric id via the Store API.
-    Returns None if not found (caller then falls back to search-only)."""
+    Pages through all categories (the list exceeds 100 entries, so the lens
+    brand categories like 'sony-lens' sit on page 2+). Returns None if not found."""
     import sys
-    try:
-        cats = fetch_json("https://icamstore.net/wp-json/wc/store/v1/products/categories",
-                          {"per_page": 100}, protected=True)
-    except Exception as e:
-        print(f"[icam] category lookup failed: {e}", file=sys.stderr)
-        return None
-    if not isinstance(cats, list):
-        return None
-    for c in cats:
-        if isinstance(c, dict) and c.get("slug") == slug:
-            return c.get("id")
+    page = 1
+    while page <= 6:                       # ~6*100 = 600 categories max, plenty of headroom
+        try:
+            cats = fetch_json("https://icamstore.net/wp-json/wc/store/v1/products/categories",
+                              {"per_page": 100, "page": page}, protected=True)
+        except Exception as e:
+            print(f"[icam] category lookup failed p{page}: {e}", file=sys.stderr)
+            return None
+        if not isinstance(cats, list) or not cats:
+            break
+        for c in cats:
+            if isinstance(c, dict) and c.get("slug") == slug:
+                return c.get("id")
+        if len(cats) < 100:
+            break
+        page += 1
     return None
 
 def fetch_icam(zenrows_key=None):
     """iCam (Cloudflare). Cameras come via the API search (search='sony'); the search
-    index misses most lenses, so we ALSO pull the parent 'lenses' category (id 130,
-    all brands) and keep only the Sony-named ones."""
+    index misses the lenses, so we ALSO pull the 'sony-lens' brand category directly."""
     global ZENROWS_KEY
     if zenrows_key: ZENROWS_KEY = zenrows_key
     if not ZENROWS_KEY: return []
@@ -305,8 +310,8 @@ def fetch_icam(zenrows_key=None):
     after_search = len(out)
     print(f"[icam] sony products via search: {after_search}", file=sys.stderr)
 
-    # --- pass 2: parent 'lenses' category (all brands), keep Sony-named only ---
-    cat_id = _icam_category_id("lenses")
+    # --- pass 2: 'sony-lens' brand category directly (search index misses these) ---
+    cat_id = _icam_category_id("sony-lens")
     if cat_id:
         page = 1
         while True:
@@ -319,13 +324,13 @@ def fetch_icam(zenrows_key=None):
             if not isinstance(items, list) or not items:
                 break
             for p in items:
-                _emit(p, sony_only=True)
+                _emit(p)
             if len(items) < 100: break
             page += 1
             if page > 10: break
         print(f"[icam] sony lenses via category {cat_id}: {len(out)-after_search}", file=sys.stderr)
     else:
-        print("[icam] 'lenses' category id not found; lenses may be missing", file=sys.stderr)
+        print("[icam] 'sony-lens' category id not found; lenses may be missing", file=sys.stderr)
 
     print(f"[icam] total products: {len(out)}", file=sys.stderr)
     return out
