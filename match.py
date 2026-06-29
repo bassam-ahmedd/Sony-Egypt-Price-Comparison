@@ -19,6 +19,17 @@ def _norm(name):
     n = re.sub(r"\bG\s+M\b", "GM", n)                # G M -> GM
     return n
 
+# Colour token for splitting variants into their own rows. Used by main.split_by_color,
+# which only acts when a model actually appears in 2+ colours (so single-colour models
+# are never fragmented by inconsistent naming).
+COLOR = re.compile(r"\b(BLACK|SILVER|WHITE|GRAPHITE|GRAY|GREY)\b")
+def _color(name):
+    m = COLOR.search((name or "").upper())
+    if not m:
+        return ""
+    c = m.group(1)
+    return "GRAY" if c in ("GRAY", "GREY") else c   # normalise grey/gray spelling
+
 def camera_key(name):
     n = _norm(name)
     # ZV series (allow space/hyphen; capture version II / F)
