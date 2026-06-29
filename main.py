@@ -57,19 +57,19 @@ def collect():
 
 def split_by_color(rows):
     """Split a camera model into per-colour rows ONLY when 2+ real colours appear.
-    Listings with no colour fold into that model's dominant colour (rule b).
-    Single-colour models are left untouched so inconsistent naming can't fragment them.
-    Mutates rows in place (rewrites r['key']); lenses are never touched."""
+    Colour is read from the name, then the link slug (rule b: uncoloured folds to
+    the model's dominant colour). Single-colour models are left untouched so
+    inconsistent naming can't fragment them. Mutates rows in place; lenses untouched."""
     groups = {}
     for r in rows:
         if r["type"] == "Camera" and r.get("key"):
             groups.setdefault(r["key"], []).append(r)
     for base, grp in groups.items():
-        explicit = [c for c in (match._color(r["name"]) for r in grp) if c]
+        explicit = [c for c in (match._color(r["name"], r.get("url","")) for r in grp) if c]
         if len(set(explicit)) >= 2:
             dom = collections.Counter(explicit).most_common(1)[0][0]
             for r in grp:
-                r["key"] = base + "+" + (match._color(r["name"]) or dom)
+                r["key"] = base + "+" + (match._color(r["name"], r.get("url","")) or dom)
     return rows
 
 def pick_best_per_store(group):
@@ -178,7 +178,7 @@ def main():
     cams = build_wide(rows, "Camera")
     lens = build_wide(rows, "Lens")
     print(f"cameras matched models: {len(cams[1])} | lenses: {len(lens[1])}")
-    tabs = {"Cameras": cams, "Lenses": lens}
+    tabs = {"Cameras": cams, "Lenses": lens, "All Products": build_raw(rows)}
 
     sheet_id = os.environ.get("SHEET_ID", "1rzxuHWnDcTKLMZ2FxpA6IIkcN97HiswVylNtJgD02dE")
     creds    = os.environ.get("GOOGLE_CREDS", "service_account.json")
