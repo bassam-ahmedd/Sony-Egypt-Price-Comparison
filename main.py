@@ -45,6 +45,10 @@ def collect():
         else:
             print(f"[error] {name} returned no data after retries", file=sys.stderr)
     rows = [r for r in rows if not _is_junk(r["name"])]
+    # drop used-gear listings (e.g. Elfakharany /shop/used/) — not comparable to new prices
+    rows = [r for r in rows
+            if "/used/" not in (r.get("url") or "").lower()
+            and not _re.search(r"\bused\b", r["name"], _re.I)]
     for r in rows:
         r["key"] = match.canonical(r) or _fallback_key(r)
     stores_ok = {s for s in _c.Counter(r["store"] for r in rows)}
