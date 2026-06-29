@@ -178,7 +178,7 @@ def main():
     cams = build_wide(rows, "Camera")
     lens = build_wide(rows, "Lens")
     print(f"cameras matched models: {len(cams[1])} | lenses: {len(lens[1])}")
-    tabs = {"Cameras": cams, "Lenses": lens, "All Products": build_raw(rows)}
+    tabs = {"Cameras": cams, "Lenses": lens}
 
     sheet_id = os.environ.get("SHEET_ID", "1rzxuHWnDcTKLMZ2FxpA6IIkcN97HiswVylNtJgD02dE")
     creds    = os.environ.get("GOOGLE_CREDS", "service_account.json")
