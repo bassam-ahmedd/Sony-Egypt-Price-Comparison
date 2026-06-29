@@ -107,8 +107,18 @@ ACC_HINT  = re.compile(r"\b(microphone|memory card|sd card|card reader|flash\b|s
 ACC_CAT = ("accessor","bag","flash","tripod","support","stabil","audio",
            "microphone","memory","storage","cleaning","battery","charger","gimbal")
 
+# Lenses/bodies for a non-Sony-E mount that occasionally show up in a store's Sony
+# collection (e.g. a Canon-EF Samyang filed under DMT's sony-e-mount-lenses).
+FOREIGN_MOUNT = re.compile(
+    r"\b(for canon|canon ef|canon rf|ef-mount|rf-mount|nikon|nikon z|nikon f|"
+    r"fuji|fujifilm|x-mount|x mount|micro four thirds|mft|m4/3|m43|"
+    r"l-mount|leica|pentax|olympus|four thirds)\b", re.I)
+
 def classify(name, cat=""):
-    nm = name.lower(); cl = cat.lower()
+    name = (name or "").replace("\u03b1","a").replace("\u0391","A")  # greek alpha -> a, so a6400 is caught
+    if FOREIGN_MOUNT.search(name):
+        return "Other"
+    nm = name.lower(); cl = (cat or "").lower()
     if ACC_HINT.search(name):
         return "Other"
     if any(w in cl for w in ACC_CAT):          # iCam labels accessories 'Camera Accessories' etc.
@@ -176,9 +186,11 @@ def shopify_collection(store, base, handle, forced_type):
             try: price = float(v.get("price")) if v.get("price") else None
             except: price = None
             name = _clean(p.get("title"))
+            ptype = forced_type or classify(name, p.get("product_type",""))
+            if FOREIGN_MOUNT.search(name): ptype = "Other"   # e.g. Canon-EF lens in DMT's Sony collection
             out.append(dict(
                 store=store, name=name,
-                type=forced_type or classify(name, p.get("product_type","")),
+                type=ptype,
                 price=price, currency="EGP",
                 in_stock=any(vv.get("available") for vv in p.get("variants",[])),
                 url=f"{base}/products/{p.get('handle')}",
