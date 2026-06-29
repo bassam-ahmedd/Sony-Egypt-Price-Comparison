@@ -19,12 +19,16 @@ def _norm(name):
     n = re.sub(r"\bG\s+M\b", "GM", n)                # G M -> GM
     return n
 
-# Colour token for splitting variants into their own rows. Used by main.split_by_color,
-# which only acts when a model actually appears in 2+ colours (so single-colour models
-# are never fragmented by inconsistent naming).
+# Colour token for splitting variants into their own rows. Read from the product
+# NAME first, then fall back to the link SLUG (a store may omit colour from the name
+# but keep it in the URL, e.g. .../sony-a7c-ii-mirrorless-camera-black). Used by
+# main.split_by_color, which only acts when a model appears in 2+ colours.
 COLOR = re.compile(r"\b(BLACK|SILVER|WHITE|GRAPHITE|GRAY|GREY)\b")
-def _color(name):
+COLOR_SLUG = re.compile(r"(BLACK|SILVER|WHITE|GRAPHITE|GRAY|GREY)")   # slugs have no word boundaries
+def _color(name, url=""):
     m = COLOR.search((name or "").upper())
+    if not m and url:
+        m = COLOR_SLUG.search((url or "").upper())
     if not m:
         return ""
     c = m.group(1)
