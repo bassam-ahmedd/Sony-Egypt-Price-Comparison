@@ -55,6 +55,23 @@ def collect():
     print(f"stores with data: {sorted(stores_ok)} ({len(stores_ok)})")
     return rows, stores_ok
 
+def split_by_color(rows):
+    """Split a camera model into per-colour rows ONLY when 2+ real colours appear.
+    Listings with no colour fold into that model's dominant colour (rule b).
+    Single-colour models are left untouched so inconsistent naming can't fragment them.
+    Mutates rows in place (rewrites r['key']); lenses are never touched."""
+    groups = {}
+    for r in rows:
+        if r["type"] == "Camera" and r.get("key"):
+            groups.setdefault(r["key"], []).append(r)
+    for base, grp in groups.items():
+        explicit = [c for c in (match._color(r["name"]) for r in grp) if c]
+        if len(set(explicit)) >= 2:
+            dom = collections.Counter(explicit).most_common(1)[0][0]
+            for r in grp:
+                r["key"] = base + "+" + (match._color(r["name"]) or dom)
+    return rows
+
 def pick_best_per_store(group):
     """If a store lists the same model twice, keep the in-stock / cheapest one."""
     best = {}
@@ -157,6 +174,7 @@ def main():
         print(f"[abort] only {len(stores_ok)} stores returned data (< {MIN_STORES}). "
               f"Keeping the existing sheet untouched.", file=sys.stderr)
         sys.exit(1)
+    split_by_color(rows)   # per-colour camera rows (rule b: uncoloured folds to dominant colour)
     cams = build_wide(rows, "Camera")
     lens = build_wide(rows, "Lens")
     print(f"cameras matched models: {len(cams[1])} | lenses: {len(lens[1])}")
