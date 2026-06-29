@@ -242,47 +242,28 @@ def fetch_kareem(brand_id=8697):
     return out
 
 # ---------------------------------------------------------------- iCam (Cloudflare -> ZenRows)
-def _icam_category_id(slug):
-    """Resolve a WooCommerce category slug -> numeric id via the Store API.
-    Pages through all categories (the list exceeds 100 entries, so the lens
-    brand categories like 'sony-lens' sit on page 2+). Returns None if not found."""
-    import sys
-    page = 1
-    while page <= 6:                       # ~6*100 = 600 categories max, plenty of headroom
-        try:
-            cats = fetch_json("https://icamstore.net/wp-json/wc/store/v1/products/categories",
-                              {"per_page": 100, "page": page}, protected=True)
-        except Exception as e:
-            print(f"[icam] category lookup failed p{page}: {e}", file=sys.stderr)
-            return None
-        if not isinstance(cats, list) or not cats:
-            break
-        for c in cats:
-            if isinstance(c, dict) and c.get("slug") == slug:
-                return c.get("id")
-        if len(cats) < 100:
-            break
-        page += 1
-    return None
-
 def fetch_icam(zenrows_key=None):
-    """iCam (Cloudflare). Cameras come via the API search (search='sony'); the search
-    index misses the lenses, so we ALSO pull the 'sony-lens' brand category directly."""
+    """iCam (Cloudflare). Cameras come via the API search (search='sony'). The search
+    index also surfaces lenses if we query the right terms — the WooCommerce category
+    filter returns empty for iCam's brand-leaf 'sony-lens' term, so pass 2 searches by term."""
     global ZENROWS_KEY
     if zenrows_key: ZENROWS_KEY = zenrows_key
     if not ZENROWS_KEY: return []
     import sys
     out, seen = [], set()
 
-    def _emit(p, sony_only=False):
+    def _emit(p, sony_only=False, lens_only=False):
         if not isinstance(p, dict): return
         name = _clean(p.get("name"))
-        if sony_only and "sony" not in name.lower():
+        low = name.lower()
+        if sony_only and "sony" not in low:
+            return
+        cats = ", ".join(c.get("name","") for c in p.get("categories",[]))
+        if lens_only and classify(name, cats) != "Lens":
             return
         pid = p.get("id")
         if pid in seen: return
         seen.add(pid)
-        cats = ", ".join(c.get("name","") for c in p.get("categories",[]))
         price = p.get("prices",{}).get("price")
         try: price = float(price) if price not in (None,"") else None
         except: price = None
@@ -310,27 +291,25 @@ def fetch_icam(zenrows_key=None):
     after_search = len(out)
     print(f"[icam] sony products via search: {after_search}", file=sys.stderr)
 
-    # --- pass 2: 'sony-lens' brand category directly (search index misses these) ---
-    cat_id = _icam_category_id("sony-lens")
-    if cat_id:
+    # --- pass 2: Sony lenses via targeted searches (category filter returns empty
+    #     for iCam's brand-leaf 'sony-lens' term, so we search by term instead) ---
+    for term in ("sony lens", "sony fe", "sony e mm", "sony g oss", "sony gm", "sony fe mm"):
         page = 1
         while True:
             try:
                 items = fetch_json("https://icamstore.net/wp-json/wc/store/v1/products",
-                                   {"per_page":100, "page":page, "category":cat_id}, protected=True)
+                                   {"per_page":100, "page":page, "search":term}, protected=True)
             except Exception as e:
-                print(f"[icam] lens-cat fetch failed p{page}: {e}", file=sys.stderr)
+                print(f"[icam] lens search '{term}' failed p{page}: {e}", file=sys.stderr)
                 break
             if not isinstance(items, list) or not items:
                 break
             for p in items:
-                _emit(p)
+                _emit(p, sony_only=True, lens_only=True)
             if len(items) < 100: break
             page += 1
-            if page > 10: break
-        print(f"[icam] sony lenses via category {cat_id}: {len(out)-after_search}", file=sys.stderr)
-    else:
-        print("[icam] 'sony-lens' category id not found; lenses may be missing", file=sys.stderr)
+            if page > 5: break
+    print(f"[icam] sony lenses via search: {len(out)-after_search}", file=sys.stderr)
 
     print(f"[icam] total products: {len(out)}", file=sys.stderr)
     return out
