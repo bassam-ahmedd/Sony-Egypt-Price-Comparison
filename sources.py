@@ -1,261 +1,38 @@
-"""
-Sony price/availability comparison across 6 Egyptian camera stores.
-Each fetcher returns a list of dicts:
-  {store, name, type, price (float|None), currency, in_stock (bool|None), url, raw_cat}
-Networking: every request tries a direct connection first, then falls back to the
-ZenRows proxy (if ZENROWS_KEY is set) so a flaky CI runner network can't drop a store.
-"""
-import re, os, json, html, requests
-from urllib.parse import urlencode
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
-UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
-HEADERS = {"User-Agent": UA, "Accept": "application/json"}
-TIMEOUT = 35
-ZENROWS_KEY = os.environ.get("ZENROWS_KEY")
-SESSION = requests.Session()
-_retry = Retry(total=2, connect=2, read=2, backoff_factor=1,
-               status_forcelist=(429, 500, 502, 503, 504),
-               allowed_methods=frozenset(["GET"]))
-SESSION.mount("https://", HTTPAdapter(max_retries=_retry))
-SESSION.mount("http://", HTTPAdapter(max_retries=_retry))
-def _zen_json(full_url, js, premium):
-    z = {"url": full_url, "apikey": ZENROWS_KEY}
-    if js: z["js_render"] = "true"
-    if premium: z["premium_proxy"] = "true"
-    try:
-        r = SESSION.get("https://api.zenrows.com/v1/", params=z, timeout=120)
-        if r.status_code == 200:
-            d = r.json()
-            if isinstance(d, (list, dict)):
-                return d
-    except Exception:
-        pass
-    return None
-def _zen_text(full_url, js, premium):
-    z = {"url": full_url, "apikey": ZENROWS_KEY}
-    if js: z["js_render"] = "true"
-    if premium: z["premium_proxy"] = "true"
-    try:
-        r = SESSION.get("https://api.zenrows.com/v1/", params=z, timeout=120)
-        if r.status_code == 200 and r.text:
-            return r.text
-    except Exception:
-        pass
-    return None
-def fetch_json(base_url, params=None, protected=False):
-    """Return parsed JSON list/dict. Direct first (clean sites); ZenRows escalation.
-    protected=True sites (Cloudflare/WAF) skip direct and use JS render + residential proxy."""
-    full = base_url + (("?" + urlencode(params)) if params else "")
-    if not protected:
-        try:
-            r = SESSION.get(full, headers=HEADERS, timeout=TIMEOUT)
-            if r.status_code == 200:
-                data = r.json()
-                if isinstance(data, (list, dict)):
-                    return data
-        except Exception:
-            pass
-    if ZENROWS_KEY:
-        attempts = [(False, True), (True, True)] if protected else [(False, False), (True, True)]
-        for js, prem in attempts:
-            d = _zen_json(full, js, prem)
-            if d is not None:
-                return d
-    raise RuntimeError(f"all fetch strategies failed: {base_url}")
-def fetch_text(url, protected=False):
-    if not protected:
-        try:
-            r = SESSION.get(url, headers={"User-Agent": UA}, timeout=TIMEOUT)
-            if r.status_code == 200 and r.text:
-                return r.text
-        except Exception:
-            pass
-    if ZENROWS_KEY:
-        attempts = [(True, True)] if protected else [(False, False), (True, True)]
-        for js, prem in attempts:
-            t = _zen_text(url, js, prem)
-            if t is not None:
-                return t
-    raise RuntimeError(f"all fetch strategies failed: {url}")
-def _clean(name):
-    return html.unescape(name or "").strip()
-# ---------------------------------------------------------------- classification
-LENS_HINT = re.compile(r"\b(\d{1,3}(?:-\d{1,3})?\s?mm)\b|\blens\b|f/?\d", re.I)
-CAM_HINT  = re.compile(r"\b(a7r?[civx]+|a7c|a9|a1\b|a6\d00|zv-?e?\d+|fx\d+|"
-                       r"alpha|mirrorless|cinema camera|body only)\b", re.I)
-ACC_HINT  = re.compile(r"\b(microphone|memory card|sd card|card reader|flash\b|speedlite|"
-    r"grip|battery|charger|cage|filter|tripod|monopod|bag|backpack|pouch|strap|adapter|"
-    r"remote|headphone|speaker|monitor|gimbal|stabilizer|cleaning|lens cap|"
-    r"cover|case|\brig\b|bracket|\bfan\b|cooling|\bhood\b|clamp|\bdock\b|skin|protector|"
-    r"holder|baseplate|l-bracket|follow focus|matte box|teleconverter|extension tube|"
-    r"shooting grip|gp-vpt|gp-|vct-|ecm-|"
-    r"godox|smallrig|ulanzi|nisi|easycover|generic|tilta|neewer|joby|manfrotto|hahnel|"
-    r"peak design|saramonic|boya|sandisk|lexar|benro|aputure|nanlite|zhiyun|hollyland|"
-    r"\brode\b|insta360|jjc|sennheiser)\b", re.I)
-ACC_CAT = ("accessor","bag","flash","tripod","support","stabil","audio",
-           "microphone","memory","storage","cleaning","battery","charger","gimbal")
-# Lenses/bodies for a non-Sony-E mount that occasionally show up in a store's Sony
-# collection (e.g. a Canon-EF Samyang filed under DMT's sony-e-mount-lenses).
-FOREIGN_MOUNT = re.compile(
-    r"\b(for canon|canon ef|canon rf|ef-mount|rf-mount|nikon|nikon z|nikon f|"
-    r"fuji|fujifilm|x-mount|x mount|micro four thirds|mft|m4/3|m43|"
-    r"l-mount|leica|pentax|olympus|four thirds)\b", re.I)
-def classify(name, cat=""):
-    name = (name or "").replace("\u03b1","a").replace("\u0391","A")  # greek alpha -> a, so a6400 is caught
-    if FOREIGN_MOUNT.search(name):
-        return "Other"
-    nm = name.lower(); cl = (cat or "").lower()
-    if ACC_HINT.search(name):
-        return "Other"
-    if any(w in cl for w in ACC_CAT):          # iCam labels accessories 'Camera Accessories' etc.
-        return "Other"
-    cam_name = bool(CAM_HINT.search(name)) or any(w in nm for w in
-                ("mirrorless","cinema camera","camcorder","xdcam","nxcam"))
-    lens_name = ("lens" in nm) or bool(re.search(r"\d{1,3}(?:-\d{1,3})?\s?mm", nm))
-    if cam_name and not lens_name: return "Camera"
-    if lens_name and not cam_name: return "Lens"
-    if cam_name and lens_name:
-        if "lens" in nm and not any(w in nm for w in ("kit","with","mirrorless","camera","body")):
-            return "Lens"
-        return "Camera"
-    if "lens" in cl and "camera" not in cl: return "Lens"
-    if "camera" in cl and "lens" not in cl: return "Camera"
-    return "Other"
-# ---------------------------------------------------------------- WooCommerce
-def woo(store, base, *, category=None, brand=None, protected=False):
-    out, page = [], 1
-    while True:
-        params = {"per_page": 100, "page": page}
-        if category: params["category"] = category
-        if brand:    params["brand"] = brand
-        items = fetch_json(f"{base}/wp-json/wc/store/v1/products", params, protected=protected)
-        if not isinstance(items, list) or not items:
-            break
-        for p in items:
-            if not isinstance(p, dict): continue
-            cats = ", ".join(c.get("name","") for c in p.get("categories",[]))
-            price = p.get("prices",{}).get("price")
-            try: price = float(price) if price not in (None,"") else None
-            except: price = None
-            if price == 0: price = None
-            out.append(dict(
-                store=store, name=_clean(p.get("name")),
-                type=classify(_clean(p.get("name")), cats),
-                price=price, currency="EGP",
-                in_stock=p.get("is_in_stock"),
-                url=p.get("permalink"), raw_cat=cats))
-        if len(items) < 100: break
-        page += 1
-    return out
-def fetch_shams():
-    return (woo("shams", "https://www.shams-stores.com", category=116, protected=True) +
-            woo("shams", "https://www.shams-stores.com", category=167, protected=True))
-def fetch_cameratk():
-    return (woo("cameratk", "https://cameratk.com", category=43) +
-            woo("cameratk", "https://cameratk.com", category=49))
-def fetch_elfakharany():
-    return woo("elfakharany", "https://elfakharanydigital.com", brand=241)
-# ---------------------------------------------------------------- Shopify (DMT)
-def shopify_collection(store, base, handle, forced_type):
-    out, page = [], 1
-    while True:
-        data = fetch_json(f"{base}/collections/{handle}/products.json", {"limit":250,"page":page})
-        prods = data.get("products",[]) if isinstance(data, dict) else []
-        if not prods: break
-        for p in prods:
-            v = (p.get("variants") or [{}])[0]
-            try: price = float(v.get("price")) if v.get("price") else None
-            except: price = None
-            name = _clean(p.get("title"))
-            ptype = forced_type or classify(name, p.get("product_type",""))
-            if FOREIGN_MOUNT.search(name): ptype = "Other"   # e.g. Canon-EF lens in DMT's Sony collection
-            out.append(dict(
-                store=store, name=name,
-                type=ptype,
-                price=price, currency="EGP",
-                in_stock=any(vv.get("available") for vv in p.get("variants",[])),
-                url=f"{base}/products/{p.get('handle')}",
-                raw_cat=p.get("product_type","")))
-        if len(prods) < 250: break
-        page += 1
-    return out
-def fetch_dmt():
-    return (shopify_collection("dmt","https://www.dmt-stores.com","sony-cameras-1","Camera") +
-            shopify_collection("dmt","https://www.dmt-stores.com","sony-e-mount-lenses","Lens"))
-# ---------------------------------------------------------------- Kareem (Eldokan SSR)
-STATE_RE = re.compile(r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', re.S)
-def fetch_kareem(brand_id=8697):
-    out, page = [], 1
-    while True:
-        url = f"https://kareemstores.com/en/products?brand_id={brand_id}&page={page}"
-        text = fetch_text(url)
-        m = STATE_RE.search(text or "")
-        if not m: break
-        try: state = json.loads(m.group(1))
-        except Exception: break
-        key = next((k for k in state if k.startswith("products-list") and f"page={page}" in k), None) \
-              or next((k for k in state if k.startswith("products-list")), None)
-        if not key: break
-        data = (state[key].get("data") if isinstance(state[key], dict) else None) or {}
-        prods = data.get("products") or []
-        if not prods: break
-        for p in prods:
-            cat = p.get("category") or {}
-            subs = ", ".join(s.get("name","") for s in cat.get("sub_categories",[]))
-            catname = f"{cat.get('name','')} {subs}"
-            name = _clean(p.get("name_en") or p.get("name"))
-            try: price = float(p.get("price")) if p.get("price") is not None else None
-            except: price = None
-            if price == 0: price = None
-            out.append(dict(
-                store="kareem", name=name,
-                type=classify(name, catname),
-                price=price, currency="EGP",
-                in_stock=bool(p.get("in_stock")),
-                url=p.get("share_link") or f"https://kareemstores.com/en/product/{p.get('slug')}",
-                raw_cat=catname.strip()))
-        if len(prods) < 24: break
-        page += 1
-        if page > 30: break
-    return out
 # ---------------------------------------------------------------- iCam (Cloudflare -> ZenRows)
-# Pass 2 parses the rendered storefront HTML for the Sony-Lens category, because
-# iCam's WooCommerce Store API returns 0 for these products by both search and
-# category filter — they only exist in the server-rendered category pages.
+# Pass 2 parses the rendered storefront HTML for the Sony-Lens category. iCam runs
+# the Woodmart theme, so product cards are <div class="wd-product ...">, titles are
+# <h3 class="wd-entities-title">, and the wrapper class carries instock/outofstock.
 ICAM_LENS_URL = ("https://icamstore.net/product-category/"
                  "lenses-accessories/lenses/sony-lens/")
-# Each product card on a WooCommerce shop page is an <li class="product ..."> block.
-_ICAM_CARD = re.compile(r'<li[^>]*class="[^"]*\bproduct\b[^"]*"[^>]*>(.*?)</li>', re.S | re.I)
-_ICAM_LINK = re.compile(r'<a[^>]+href="(https://icamstore\.net/product/[^"]+)"', re.I)
-_ICAM_TITLE = re.compile(r'<h2[^>]*class="[^"]*woocommerce-loop-product__title[^"]*"[^>]*>(.*?)</h2>', re.S | re.I)
-# price: take the LAST <ins> amount if present (sale), else the LAST bdi amount
+# split the page into per-product blocks on the Woodmart wrapper
+_ICAM_CARD  = re.compile(r'<div class="wd-product\b[^"]*"[^>]*data-id="(\d+)"(.*?)'
+                         r'(?=<div class="wd-product\b|<nav class="woocommerce-pagination|</main)', re.S | re.I)
+_ICAM_TITLE = re.compile(r'<h3 class="wd-entities-title"[^>]*>\s*<a[^>]*href="(https://icamstore\.net/product/[^"]+)"[^>]*>(.*?)</a>', re.S | re.I)
 _ICAM_AMOUNT = re.compile(r'<span class="woocommerce-Price-amount[^"]*"[^>]*>\s*<bdi>(.*?)</bdi>', re.S | re.I)
-_ICAM_INS = re.compile(r'<ins[^>]*>(.*?)</ins>', re.S | re.I)
-_ICAM_OOS = re.compile(r'out of stock|outofstock|نفذ', re.I)
+_ICAM_INS    = re.compile(r'<ins\b[^>]*>(.*?)</ins>', re.S | re.I)
 _TAG = re.compile(r'<[^>]+>')
+
 def _icam_price_from_card(card):
-    """Return float price or None. Prefer sale <ins>, else last amount on the card."""
+    """Return float price or None. Prefer the sale <ins> amount, else the first amount."""
     ins = _ICAM_INS.search(card)
     blob = ins.group(1) if ins else card
     amounts = _ICAM_AMOUNT.findall(blob) or _ICAM_AMOUNT.findall(card)
     if not amounts:
         return None
-    raw = _TAG.sub("", amounts[-1])
-    raw = html.unescape(raw)
+    raw = html.unescape(_TAG.sub("", amounts[0]))
     digits = re.sub(r"[^\d.]", "", raw.replace(",", ""))
     try:
         v = float(digits)
         return v if v > 0 else None
     except Exception:
         return None
+
 def fetch_icam_lenses_html():
-    """Scrape the Sony-Lens category pages (rendered HTML) via ZenRows."""
+    """Scrape the Sony-Lens category pages (Woodmart-rendered HTML) via ZenRows."""
     import sys
     out, seen = [], set()
     page = 1
-    while page <= 8:                      # ~24-36 per page; 38 lenses -> 2-3 pages, headroom to 8
+    while page <= 8:
         url = ICAM_LENS_URL if page == 1 else f"{ICAM_LENS_URL}page/{page}/"
         url += "?per_page=24"
         try:
@@ -267,38 +44,38 @@ def fetch_icam_lenses_html():
         if not cards:
             break
         new_on_page = 0
-        for card in cards:
-            mlink = _ICAM_LINK.search(card)
+        for data_id, card in cards:
             mtitle = _ICAM_TITLE.search(card)
-            if not mlink or not mtitle:
+            if not mtitle:
                 continue
-            link = mlink.group(1)
-            if link in seen:
-                continue
-            name = _clean(_TAG.sub("", mtitle.group(1)))
-            if not name or "sony" not in name.lower():
+            link = mtitle.group(1)
+            name = _clean(_TAG.sub("", mtitle.group(2)))
+            if not name or "sony" not in name.lower() or link in seen:
                 continue
             seen.add(link)
             new_on_page += 1
             price = _icam_price_from_card(card)
-            in_stock = not bool(_ICAM_OOS.search(card))
+            # Woodmart marks stock on the wrapper class AND a stock <p>; trust outofstock token
+            in_stock = ("outofstock" not in card[:400].lower()) and \
+                       ("out of stock" not in card.lower())
             out.append(dict(store="icam", name=name,
                 type=classify(name, "Sony Lens"), price=price, currency="EGP",
                 in_stock=in_stock, url=link, raw_cat="Sony Lens"))
-        # stop when a page repeats everything we already have (no genuinely new cards)
         if new_on_page == 0:
             break
         page += 1
     print(f"[icam] sony lenses via HTML: {len(out)}", file=sys.stderr)
     return out
+
 def fetch_icam(zenrows_key=None):
     """iCam (Cloudflare). Cameras via the API search (search='sony'); lenses via the
-    rendered Sony-Lens category HTML (the Store API returns 0 for those products)."""
+    rendered Woodmart Sony-Lens category HTML (the Store API returns 0 for those)."""
     global ZENROWS_KEY
     if zenrows_key: ZENROWS_KEY = zenrows_key
     if not ZENROWS_KEY: return []
     import sys
     out, seen = [], set()
+
     def _emit(p, sony_only=False):
         if not isinstance(p, dict): return
         name = _clean(p.get("name"))
@@ -315,6 +92,7 @@ def fetch_icam(zenrows_key=None):
         out.append(dict(store="icam", name=name,
             type=classify(name, cats), price=price, currency="EGP",
             in_stock=p.get("is_in_stock"), url=p.get("permalink"), raw_cat=cats))
+
     # --- pass 1: Sony cameras via search ---
     page = 1
     while True:
@@ -333,7 +111,8 @@ def fetch_icam(zenrows_key=None):
         if page > 15: break
     after_search = len(out)
     print(f"[icam] sony products via search: {after_search}", file=sys.stderr)
-    # --- pass 2: Sony lenses via rendered category HTML ---
+
+    # --- pass 2: Sony lenses via rendered Woodmart category HTML ---
     try:
         lens_rows = fetch_icam_lenses_html()
     except Exception as e:
@@ -343,9 +122,6 @@ def fetch_icam(zenrows_key=None):
     for lr in lens_rows:
         if lr["url"] not in have_urls:
             out.append(lr)
+
     print(f"[icam] total products: {len(out)}", file=sys.stderr)
     return out
-ALL_FETCHERS = {
-    "dmt": fetch_dmt, "shams": fetch_shams, "cameratk": fetch_cameratk,
-    "elfakharany": fetch_elfakharany, "kareem": fetch_kareem,
-}
