@@ -226,7 +226,8 @@ def fetch_kareem(brand_id=8697):
 # <h3 class="wd-entities-title">, prices use the standard woocommerce-Price-amount,
 # and stock shows as a <p class="...stock..."> plus instock/outofstock on the wrapper.
 # IMPORTANT: we fetch with js_render OFF (premium proxy only) so we get the raw
-# server HTML (which contains all 38 cards) rather than the JS-re-rendered grid.
+# server HTML (which contains all cards) rather than the JS-re-rendered grid.
+# per_page=100 pulls every Sony lens on a single page (no pagination needed).
 ICAM_LENS_URL = ("https://icamstore.net/product-category/"
                  "lenses-accessories/lenses/sony-lens/")
 # tolerant card splitter: start at each wd-product wrapper, capture until the next one
@@ -254,13 +255,14 @@ def _icam_price_from_card(card):
         return None
 def fetch_icam_lenses_html():
     """Scrape the Sony-Lens category pages (Woodmart raw server HTML) via ZenRows.
-    js_render is OFF so the grid markup matches the server source (all cards present)."""
+    js_render is OFF so the grid markup matches the server source (all cards present).
+    per_page=100 puts every lens on one page; we still loop a few pages as a safety net."""
     import sys
     out, seen = [], set()
     page = 1
     while page <= 8:
         url = ICAM_LENS_URL if page == 1 else f"{ICAM_LENS_URL}page/{page}/"
-        url += "?per_page=24"
+        url += "?per_page=100"
         txt = None
         try:
             txt = _zen_text(url, js=False, premium=True)        # raw server HTML
@@ -275,7 +277,6 @@ def fetch_icam_lenses_html():
             break
         cards = _ICAM_CARD.findall(txt)
         if not cards:
-            # nothing recognizable on this page; stop
             if page == 1:
                 print(f"[icam] lens HTML p1: no wd-product cards found "
                       f"(len={len(txt)}, has_title={'wd-entities-title' in txt})",
