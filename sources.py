@@ -247,10 +247,10 @@ def _icam_price_from_card(card):
     except Exception:
         return None
 def fetch_icam_lenses_html():
-    """Scrape the Sony-Lens category (Woodmart raw HTML) via ZenRows.
-    Driven off the title anchors (reliable) rather than the card wrapper:
-    for each product title we take the HTML slice up to the next title and
-    pull the price/stock from within that slice."""
+    """Scrape the Sony-Lens category (Woodmart HTML) via ZenRows.
+    ZenRows returns the markup HTML-escaped (&lt;h3&gt;...), so we html.unescape it
+    first, then drive the parse off the title anchors and take each product's
+    price/stock from the slice up to the next title."""
     import sys
     out, seen = [], set()
     page = 1
@@ -269,6 +269,8 @@ def fetch_icam_lenses_html():
             break
         if not txt:
             break
+        # ZenRows returns the page HTML-escaped; decode &lt;/&gt;/&amp; back to real tags
+        txt = html.unescape(txt)
         hits = list(_ICAM_TITLE.finditer(txt))
         if not hits:
             print(f"[icam] lens HTML p{page}: titles present={'wd-entities-title' in txt} "
