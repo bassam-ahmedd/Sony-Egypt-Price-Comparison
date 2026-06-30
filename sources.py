@@ -221,20 +221,13 @@ def fetch_kareem(brand_id=8697):
         if page > 30: break
     return out
 # ---------------------------------------------------------------- iCam (Cloudflare -> ZenRows)
-# Pass 2 parses the rendered storefront HTML for the Sony-Lens category. iCam runs
-# the Woodmart theme: product cards are <div class="wd-product ...">, titles are
-# <h3 class="wd-entities-title">, prices use the standard woocommerce-Price-amount,
-# and stock shows as a <p class="...stock..."> plus instock/outofstock on the wrapper.
-# IMPORTANT: we fetch with js_render OFF (premium proxy only) so we get the raw
-# server HTML (which contains all cards) rather than the JS-re-rendered grid.
-# per_page=100 pulls every Sony lens on a single page (no pagination needed).
+# Pass 2 parses the Sony-Lens category HTML (Woodmart theme). We drive the parse off
+# the product TITLE anchors (<h3 class="wd-entities-title"><a href=".../product/...">),
+# which match reliably, and take each product's price/stock from the HTML slice between
+# one title and the next. js_render is OFF (premium proxy only) to get the raw server
+# HTML; per_page=100 puts all lenses on a single page.
 ICAM_LENS_URL = ("https://icamstore.net/product-category/"
                  "lenses-accessories/lenses/sony-lens/")
-# tolerant card splitter: start at each wd-product wrapper, capture until the next one
-_ICAM_CARD  = re.compile(r'<div class="wd-product\b.*?(?=<div class="wd-product\b|'
-                         r'<nav class="woocommerce-pagination|<div class="wd-products-footer|</main|</body)',
-                         re.S | re.I)
-# title: <h3 class="wd-entities-title"> ... <a href="https://icamstore.net/product/SLUG/">NAME</a>
 _ICAM_TITLE = re.compile(r'wd-entities-title.*?<a[^>]*?href="(https://icamstore\.net/product/[^"]+)"[^>]*>(.*?)</a>', re.S | re.I)
 _ICAM_AMOUNT = re.compile(r'woocommerce-Price-amount[^>]*>\s*<bdi>(.*?)</bdi>', re.S | re.I)
 _ICAM_INS    = re.compile(r'<ins\b[^>]*>(.*?)</ins>', re.S | re.I)
@@ -254,9 +247,10 @@ def _icam_price_from_card(card):
     except Exception:
         return None
 def fetch_icam_lenses_html():
-    """Scrape the Sony-Lens category pages (Woodmart raw server HTML) via ZenRows.
-    js_render is OFF so the grid markup matches the server source (all cards present).
-    per_page=100 puts every lens on one page; we still loop a few pages as a safety net."""
+    """Scrape the Sony-Lens category (Woodmart raw HTML) via ZenRows.
+    Driven off the title anchors (reliable) rather than the card wrapper:
+    for each product title we take the HTML slice up to the next title and
+    pull the price/stock from within that slice."""
     import sys
     out, seen = [], set()
     page = 1
@@ -265,9 +259,9 @@ def fetch_icam_lenses_html():
         url += "?per_page=100"
         txt = None
         try:
-            txt = _zen_text(url, js=False, premium=True)        # raw server HTML
+            txt = _zen_text(url, js=False, premium=True)
             if not txt or "wd-entities-title" not in txt:
-                alt = _zen_text(url, js=True, premium=True)      # fallback: JS render
+                alt = _zen_text(url, js=True, premium=True)
                 if alt and "wd-entities-title" in alt:
                     txt = alt
         except Exception as e:
@@ -275,27 +269,24 @@ def fetch_icam_lenses_html():
             break
         if not txt:
             break
-        cards = _ICAM_CARD.findall(txt)
-        if not cards:
-            if page == 1:
-                print(f"[icam] lens HTML p1: no wd-product cards found "
-                      f"(len={len(txt)}, has_title={'wd-entities-title' in txt})",
-                      file=sys.stderr)
+        hits = list(_ICAM_TITLE.finditer(txt))
+        if not hits:
+            print(f"[icam] lens HTML p{page}: titles present={'wd-entities-title' in txt} "
+                  f"but anchor regex matched 0 (len={len(txt)})", file=sys.stderr)
             break
         new_on_page = 0
-        for card in cards:
-            mtitle = _ICAM_TITLE.search(card)
-            if not mtitle:
-                continue
-            link = mtitle.group(1)
-            name = _clean(_TAG.sub("", mtitle.group(2)))
+        for i, m in enumerate(hits):
+            link = m.group(1)
+            name = _clean(_TAG.sub("", m.group(2)))
             if not name or "sony" not in name.lower() or link in seen:
                 continue
             seen.add(link)
             new_on_page += 1
-            price = _icam_price_from_card(card)
-            head = card[:600].lower()
-            in_stock = ("outofstock" not in head) and ("out of stock" not in card.lower())
+            start = m.end()
+            end = hits[i+1].start() if i+1 < len(hits) else min(len(txt), start + 4000)
+            block = txt[start:end]
+            price = _icam_price_from_card(block)
+            in_stock = "out of stock" not in block.lower() and "outofstock" not in block.lower()
             out.append(dict(store="icam", name=name,
                 type=classify(name, "Sony Lens"), price=price, currency="EGP",
                 in_stock=in_stock, url=link, raw_cat="Sony Lens"))
