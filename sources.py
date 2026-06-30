@@ -217,9 +217,25 @@ def shopify_collection(store, base, handle, forced_type):
         page += 1
     return out
 
+# DMT files a few products under a wrong product slug, so their link points at a
+# different lens. Map bad handle -> correct handle (keying/price stay correct; this only
+# fixes the displayed URL). VERIFY each 'good' handle resolves on dmt-stores.com before
+# trusting it -- a wrong handle here just swaps one broken link for another.
+_DMT_SLUG_FIX = {
+    "sony-fe-35mm-f-1-8-lens": "sony-fe-35mm-f-1-4-gm-lens-sony-e",   # 35/1.4 GM was mislinked to 35/1.8
+}
+
 def fetch_dmt():
-    return (shopify_collection("dmt","https://www.dmt-stores.com","sony-cameras-1","Camera") +
+    rows = (shopify_collection("dmt","https://www.dmt-stores.com","sony-cameras-1","Camera") +
             shopify_collection("dmt","https://www.dmt-stores.com","sony-e-mount-lenses","Lens"))
+    base = "https://www.dmt-stores.com/products/"
+    for r in rows:
+        url = r.get("url") or ""
+        for bad, good in _DMT_SLUG_FIX.items():
+            if url.endswith("/" + bad):
+                r["url"] = base + good
+                break
+    return rows
 
 # ---------------------------------------------------------------- Kareem (Eldokan SSR)
 STATE_RE = re.compile(r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', re.S)
