@@ -112,12 +112,26 @@ FOREIGN_MOUNT = re.compile(
     r"fuji|fujifilm|x-mount|x mount|micro four thirds|mft|m4/3|m43|"
     r"l-mount|leica|pentax|olympus|four thirds)\b", re.I)
 
+# This is a SONY price comparison. Third-party E-mount lenses (Sigma/Tamron/Viltrox/
+# Samyang/Laowa/Thypoch...) carry "(Sony E)" in their names, so they slip past the
+# Sony search and -- because lens_key has no brand component -- a Viltrox 23/1.4 and a
+# Sigma 23/1.4 both key to "23F1.4" and cross-match into one wrong row. Excluding the
+# brands here keeps the sheet Sony-only and removes that whole class of false match.
+# NB: Sony-branded Zeiss optics (Distagon / Planar / Vario-Tessar / "Ziess") start with
+# "Sony" and contain none of these tokens, so they are kept.
+THIRD_PARTY_BRAND = re.compile(
+    r"\b(sigma|tamron|viltrox|samyang|rokinon|laowa|venus optics|thypoch|tokina|"
+    r"meike|7artisans|ttartisan|yongnuo|astrhori|pergear|zhongyi|mitakon|"
+    r"batis|loxia|touit)\b", re.I)
+
 def classify(name, cat=""):
     name = (name or "").replace("\u03b1","a").replace("\u0391","A")  # greek alpha -> a, so a6400 is caught
     if FOREIGN_MOUNT.search(name):
         return "Other"
+    if THIRD_PARTY_BRAND.search(name):     # Sony-only: drop Sigma/Tamron/Viltrox/Samyang/Laowa/etc.
+        return "Other"
     nm = name.lower(); cl = (cat or "").lower()
-    if ACC_HINT.search(name):                  # accessory words in the NAME -> Other (runs first)
+    if ACC_HINT.search(name):              # accessory words in the NAME -> Other (runs first)
         return "Other"
     cam_name = bool(CAM_HINT.search(name)) or any(w in nm for w in
                 ("mirrorless","cinema camera","camcorder","xdcam","nxcam"))
@@ -189,7 +203,9 @@ def shopify_collection(store, base, handle, forced_type):
             except: price = None
             name = _clean(p.get("title"))
             ptype = forced_type or classify(name, p.get("product_type",""))
-            if FOREIGN_MOUNT.search(name): ptype = "Other"   # e.g. Canon-EF lens in DMT's Sony collection
+            # Even in a forced-type collection, keep foreign-mount and third-party brands out.
+            if FOREIGN_MOUNT.search(name) or THIRD_PARTY_BRAND.search(name):
+                ptype = "Other"
             out.append(dict(
                 store=store, name=name,
                 type=ptype,
@@ -248,6 +264,9 @@ def fetch_kareem(brand_id=8697):
 # run to run, so instead of guessing we generate all three decodings and parse whichever
 # yields the most product titles. Parse is driven off the title anchors (reliable),
 # price/stock taken from the slice between one title and the next.
+# NOTE: the cameras-via-search pass already returns the Sony lenses too (they were just
+# mis-typed Other before the classify fix), so this HTML pass is now a fallback/insurance
+# layer rather than the sole source. It can be disabled to save ZenRows credits.
 ICAM_LENS_URL = ("https://icamstore.net/product-category/"
                  "lenses-accessories/lenses/sony-lens/")
 _ICAM_TITLE = re.compile(r'wd-entities-title.*?<a[^>]*?href="(https://icamstore\.net/product/[^"]+)"[^>]*>(.*?)</a>', re.S | re.I)
@@ -349,8 +368,8 @@ def fetch_icam_lenses_html():
     return out
 
 def fetch_icam(zenrows_key=None):
-    """iCam (Cloudflare). Cameras via the API search (search='sony'); lenses via the
-    rendered Woodmart Sony-Lens category HTML (the Store API returns 0 for those)."""
+    """iCam (Cloudflare). Cameras+lenses via the API search (search='sony'); the rendered
+    Woodmart Sony-Lens category HTML is a fallback that confirms/backfills Sony lenses."""
     global ZENROWS_KEY
     if zenrows_key: ZENROWS_KEY = zenrows_key
     if not ZENROWS_KEY: return []
@@ -372,7 +391,7 @@ def fetch_icam(zenrows_key=None):
         out.append(dict(store="icam", name=name,
             type=classify(name, cats), price=price, currency="EGP",
             in_stock=p.get("is_in_stock"), url=p.get("permalink"), raw_cat=cats))
-    # --- pass 1: Sony cameras via search ---
+    # --- pass 1: Sony cameras + lenses via search ---
     page = 1
     while True:
         try:
@@ -390,12 +409,7 @@ def fetch_icam(zenrows_key=None):
         if page > 15: break
     after_search = len(out)
     print(f"[icam] sony products via search: {after_search}", file=sys.stderr)
-    # --- pass 2: Sony lenses via rendered Woodmart category HTML ---
-    # The search above ALSO returns the lenses, but iCam files them under a category
-    # whose name contains "accessories", so before the classify() fix they were tagged
-    # Other. This pass is the authority for the Sony-Lens category: for a URL already
-    # present, promote it to type=Lens (and backfill a missing price); brand-new URLs
-    # are appended.
+    # --- pass 2: Sony lenses via rendered Woodmart category HTML (fallback/backfill) ---
     try:
         lens_rows = fetch_icam_lenses_html()
     except Exception as e:
@@ -404,6 +418,8 @@ def fetch_icam(zenrows_key=None):
     by_url = {r["url"]: r for r in out}
     added = promoted = 0
     for lr in lens_rows:
+        if lr.get("type") != "Lens":        # skip anything the brand/foreign filters rejected
+            continue
         ex = by_url.get(lr["url"])
         if ex is None:
             out.append(lr)
