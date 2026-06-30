@@ -9,17 +9,20 @@ import re, os, json, html, requests
 from urllib.parse import urlencode
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 HEADERS = {"User-Agent": UA, "Accept": "application/json"}
 TIMEOUT = 35
 ZENROWS_KEY = os.environ.get("ZENROWS_KEY")
+
 SESSION = requests.Session()
 _retry = Retry(total=2, connect=2, read=2, backoff_factor=1,
                status_forcelist=(429, 500, 502, 503, 504),
                allowed_methods=frozenset(["GET"]))
 SESSION.mount("https://", HTTPAdapter(max_retries=_retry))
 SESSION.mount("http://", HTTPAdapter(max_retries=_retry))
+
 def _zen_json(full_url, js, premium):
     z = {"url": full_url, "apikey": ZENROWS_KEY}
     if js: z["js_render"] = "true"
@@ -33,6 +36,7 @@ def _zen_json(full_url, js, premium):
     except Exception:
         pass
     return None
+
 def _zen_text(full_url, js, premium):
     z = {"url": full_url, "apikey": ZENROWS_KEY}
     if js: z["js_render"] = "true"
@@ -44,6 +48,7 @@ def _zen_text(full_url, js, premium):
     except Exception:
         pass
     return None
+
 def fetch_json(base_url, params=None, protected=False):
     """Return parsed JSON list/dict. Direct first (clean sites); ZenRows escalation.
     protected=True sites (Cloudflare/WAF) skip direct and use JS render + residential proxy."""
@@ -64,6 +69,7 @@ def fetch_json(base_url, params=None, protected=False):
             if d is not None:
                 return d
     raise RuntimeError(f"all fetch strategies failed: {base_url}")
+
 def fetch_text(url, protected=False):
     if not protected:
         try:
@@ -79,8 +85,10 @@ def fetch_text(url, protected=False):
             if t is not None:
                 return t
     raise RuntimeError(f"all fetch strategies failed: {url}")
+
 def _clean(name):
     return html.unescape(name or "").strip()
+
 # ---------------------------------------------------------------- classification
 LENS_HINT = re.compile(r"\b(\d{1,3}(?:-\d{1,3})?\s?mm)\b|\blens\b|f/?\d", re.I)
 CAM_HINT  = re.compile(r"\b(a7r?[civx]+|a7c|a9|a1\b|a6\d00|zv-?e?\d+|fx\d+|"
@@ -96,33 +104,40 @@ ACC_HINT  = re.compile(r"\b(microphone|memory card|sd card|card reader|flash\b|s
     r"\brode\b|insta360|jjc|sennheiser)\b", re.I)
 ACC_CAT = ("accessor","bag","flash","tripod","support","stabil","audio",
            "microphone","memory","storage","cleaning","battery","charger","gimbal")
+
 # Lenses/bodies for a non-Sony-E mount that occasionally show up in a store's Sony
 # collection (e.g. a Canon-EF Samyang filed under DMT's sony-e-mount-lenses).
 FOREIGN_MOUNT = re.compile(
     r"\b(for canon|canon ef|canon rf|ef-mount|rf-mount|nikon|nikon z|nikon f|"
     r"fuji|fujifilm|x-mount|x mount|micro four thirds|mft|m4/3|m43|"
     r"l-mount|leica|pentax|olympus|four thirds)\b", re.I)
+
 def classify(name, cat=""):
     name = (name or "").replace("\u03b1","a").replace("\u0391","A")  # greek alpha -> a, so a6400 is caught
     if FOREIGN_MOUNT.search(name):
         return "Other"
     nm = name.lower(); cl = (cat or "").lower()
-    if ACC_HINT.search(name):
-        return "Other"
-    if any(w in cl for w in ACC_CAT):          # iCam labels accessories 'Camera Accessories' etc.
+    if ACC_HINT.search(name):                  # accessory words in the NAME -> Other (runs first)
         return "Other"
     cam_name = bool(CAM_HINT.search(name)) or any(w in nm for w in
                 ("mirrorless","cinema camera","camcorder","xdcam","nxcam"))
     lens_name = ("lens" in nm) or bool(re.search(r"\d{1,3}(?:-\d{1,3})?\s?mm", nm))
-    if cam_name and not lens_name: return "Camera"
+    # A clear product NAME beats a noisy category. iCam files its Sony lenses under a
+    # category whose name contains "accessories" (lenses-accessories); resolving the
+    # name first stops the category-accessor guard below from mislabelling them Other.
     if lens_name and not cam_name: return "Lens"
+    if cam_name and not lens_name: return "Camera"
     if cam_name and lens_name:
         if "lens" in nm and not any(w in nm for w in ("kit","with","mirrorless","camera","body")):
             return "Lens"
         return "Camera"
+    # name ambiguous -> fall back to category signals
+    if any(w in cl for w in ACC_CAT):          # iCam labels accessories 'Camera Accessories' etc.
+        return "Other"
     if "lens" in cl and "camera" not in cl: return "Lens"
     if "camera" in cl and "lens" not in cl: return "Camera"
     return "Other"
+
 # ---------------------------------------------------------------- WooCommerce
 def woo(store, base, *, category=None, brand=None, protected=False):
     out, page = [], 1
@@ -149,14 +164,18 @@ def woo(store, base, *, category=None, brand=None, protected=False):
         if len(items) < 100: break
         page += 1
     return out
+
 def fetch_shams():
     return (woo("shams", "https://www.shams-stores.com", category=116, protected=True) +
             woo("shams", "https://www.shams-stores.com", category=167, protected=True))
+
 def fetch_cameratk():
     return (woo("cameratk", "https://cameratk.com", category=43) +
             woo("cameratk", "https://cameratk.com", category=49))
+
 def fetch_elfakharany():
     return woo("elfakharany", "https://elfakharanydigital.com", brand=241)
+
 # ---------------------------------------------------------------- Shopify (DMT)
 def shopify_collection(store, base, handle, forced_type):
     out, page = [], 1
@@ -181,9 +200,11 @@ def shopify_collection(store, base, handle, forced_type):
         if len(prods) < 250: break
         page += 1
     return out
+
 def fetch_dmt():
     return (shopify_collection("dmt","https://www.dmt-stores.com","sony-cameras-1","Camera") +
             shopify_collection("dmt","https://www.dmt-stores.com","sony-e-mount-lenses","Lens"))
+
 # ---------------------------------------------------------------- Kareem (Eldokan SSR)
 STATE_RE = re.compile(r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', re.S)
 def fetch_kareem(brand_id=8697):
@@ -220,6 +241,7 @@ def fetch_kareem(brand_id=8697):
         page += 1
         if page > 30: break
     return out
+
 # ---------------------------------------------------------------- iCam (Cloudflare -> ZenRows)
 # Pass 2 parses the Sony-Lens category HTML (Woodmart theme). ZenRows returns this page
 # in an inconsistent escaping state (raw / single-escaped / double-escaped) that varies
@@ -232,6 +254,7 @@ _ICAM_TITLE = re.compile(r'wd-entities-title.*?<a[^>]*?href="(https://icamstore\
 _ICAM_AMOUNT = re.compile(r'woocommerce-Price-amount[^>]*>\s*<bdi>(.*?)</bdi>', re.S | re.I)
 _ICAM_INS    = re.compile(r'<ins\b[^>]*>(.*?)</ins>', re.S | re.I)
 _TAG = re.compile(r'<[^>]+>')
+
 def _icam_decodings(txt):
     """Yield the raw text plus up to two successive html.unescape passes, so a
     raw / single-escaped / double-escaped page all get a chance to parse."""
@@ -246,6 +269,7 @@ def _icam_decodings(txt):
             break
         cur = nxt
     return seen
+
 def _icam_price_from_card(card):
     """Return float price or None. Prefer the sale <ins> amount, else the first amount."""
     ins = _ICAM_INS.search(card)
@@ -260,6 +284,7 @@ def _icam_price_from_card(card):
         return v if v > 0 else None
     except Exception:
         return None
+
 def _icam_parse_page(txt):
     """Parse one category page's HTML -> list of lens dicts. Tries every escaping
     decoding and uses whichever yields the most product titles."""
@@ -284,6 +309,7 @@ def _icam_parse_page(txt):
                 in_stock=in_stock, url=link, raw_cat="Sony Lens"))
         best = rows
     return best
+
 def fetch_icam_lenses_html():
     """Scrape the Sony-Lens category pages via ZenRows (js_render off = raw server
     HTML). Robust to ZenRows' inconsistent escaping; paginates and dedupes by URL."""
@@ -321,6 +347,7 @@ def fetch_icam_lenses_html():
         page += 1
     print(f"[icam] sony lenses via HTML: {len(out)}", file=sys.stderr)
     return out
+
 def fetch_icam(zenrows_key=None):
     """iCam (Cloudflare). Cameras via the API search (search='sony'); lenses via the
     rendered Woodmart Sony-Lens category HTML (the Store API returns 0 for those)."""
@@ -364,17 +391,34 @@ def fetch_icam(zenrows_key=None):
     after_search = len(out)
     print(f"[icam] sony products via search: {after_search}", file=sys.stderr)
     # --- pass 2: Sony lenses via rendered Woodmart category HTML ---
+    # The search above ALSO returns the lenses, but iCam files them under a category
+    # whose name contains "accessories", so before the classify() fix they were tagged
+    # Other. This pass is the authority for the Sony-Lens category: for a URL already
+    # present, promote it to type=Lens (and backfill a missing price); brand-new URLs
+    # are appended.
     try:
         lens_rows = fetch_icam_lenses_html()
     except Exception as e:
         print(f"[icam] lens HTML pass failed: {e}", file=sys.stderr)
         lens_rows = []
-    have_urls = {r["url"] for r in out}
+    by_url = {r["url"]: r for r in out}
+    added = promoted = 0
     for lr in lens_rows:
-        if lr["url"] not in have_urls:
+        ex = by_url.get(lr["url"])
+        if ex is None:
             out.append(lr)
-    print(f"[icam] total products: {len(out)}", file=sys.stderr)
+            by_url[lr["url"]] = lr
+            added += 1
+        else:
+            if ex.get("type") != "Lens":
+                ex["type"] = "Lens"
+                promoted += 1
+            if ex.get("price") is None and lr.get("price") is not None:
+                ex["price"] = lr["price"]
+    print(f"[icam] total products: {len(out)} "
+          f"(+{added} new lenses, {promoted} promoted to Lens)", file=sys.stderr)
     return out
+
 ALL_FETCHERS = {
     "dmt": fetch_dmt, "shams": fetch_shams, "cameratk": fetch_cameratk,
     "elfakharany": fetch_elfakharany, "kareem": fetch_kareem,
