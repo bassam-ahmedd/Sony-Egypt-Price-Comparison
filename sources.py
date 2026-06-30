@@ -221,26 +221,31 @@ def fetch_kareem(brand_id=8697):
         if page > 30: break
     return out
 # ---------------------------------------------------------------- iCam (Cloudflare -> ZenRows)
-# Pass 2 parses the Sony-Lens category HTML (Woodmart theme). ZenRows returns the
-# markup HTML-escaped (sometimes double-escaped), so we unescape until stable, then
-# drive the parse off the product TITLE anchors (which match reliably) and take each
-# product's price/stock from the HTML slice between one title and the next.
-# js_render is OFF (premium proxy only) so we get the raw server HTML; we paginate the
-# category normally and dedupe by product URL.
+# Pass 2 parses the Sony-Lens category HTML (Woodmart theme). ZenRows returns this page
+# in an inconsistent escaping state (raw / single-escaped / double-escaped) that varies
+# run to run, so instead of guessing we generate all three decodings and parse whichever
+# yields the most product titles. Parse is driven off the title anchors (reliable),
+# price/stock taken from the slice between one title and the next.
 ICAM_LENS_URL = ("https://icamstore.net/product-category/"
                  "lenses-accessories/lenses/sony-lens/")
 _ICAM_TITLE = re.compile(r'wd-entities-title.*?<a[^>]*?href="(https://icamstore\.net/product/[^"]+)"[^>]*>(.*?)</a>', re.S | re.I)
 _ICAM_AMOUNT = re.compile(r'woocommerce-Price-amount[^>]*>\s*<bdi>(.*?)</bdi>', re.S | re.I)
 _ICAM_INS    = re.compile(r'<ins\b[^>]*>(.*?)</ins>', re.S | re.I)
 _TAG = re.compile(r'<[^>]+>')
-def _deep_unescape(s):
-    """Unescape HTML entities repeatedly until stable (handles double-escaping)."""
+def _icam_decodings(txt):
+    """Yield the raw text plus up to two successive html.unescape passes, so a
+    raw / single-escaped / double-escaped page all get a chance to parse."""
+    seen = []
+    cur = txt
     for _ in range(3):
-        u = html.unescape(s)
-        if u == s:
+        if cur in seen:
             break
-        s = u
-    return s
+        seen.append(cur)
+        nxt = html.unescape(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return seen
 def _icam_price_from_card(card):
     """Return float price or None. Prefer the sale <ins> amount, else the first amount."""
     ins = _ICAM_INS.search(card)
@@ -255,11 +260,33 @@ def _icam_price_from_card(card):
         return v if v > 0 else None
     except Exception:
         return None
+def _icam_parse_page(txt):
+    """Parse one category page's HTML -> list of lens dicts. Tries every escaping
+    decoding and uses whichever yields the most product titles."""
+    best = []
+    for cand in _icam_decodings(txt):
+        hits = list(_ICAM_TITLE.finditer(cand))
+        if len(hits) <= len(best):
+            continue
+        rows = []
+        for i, m in enumerate(hits):
+            link = m.group(1)
+            name = _clean(_TAG.sub("", m.group(2)))
+            if not name or "sony" not in name.lower():
+                continue
+            start = m.end()
+            end = hits[i+1].start() if i+1 < len(hits) else min(len(cand), start + 4000)
+            block = cand[start:end]
+            price = _icam_price_from_card(block)
+            in_stock = "out of stock" not in block.lower() and "outofstock" not in block.lower()
+            rows.append(dict(store="icam", name=name,
+                type=classify(name, "Sony Lens"), price=price, currency="EGP",
+                in_stock=in_stock, url=link, raw_cat="Sony Lens"))
+        best = rows
+    return best
 def fetch_icam_lenses_html():
-    """Scrape the Sony-Lens category (Woodmart HTML) via ZenRows. ZenRows returns the
-    markup HTML-escaped (sometimes double-escaped), so we unescape until stable, then
-    drive the parse off the title anchors and take each product's price/stock from the
-    slice up to the next title. We paginate normally and dedupe by product URL."""
+    """Scrape the Sony-Lens category pages via ZenRows (js_render off = raw server
+    HTML). Robust to ZenRows' inconsistent escaping; paginates and dedupes by URL."""
     import sys
     out, seen = [], set()
     page = 1
@@ -277,28 +304,19 @@ def fetch_icam_lenses_html():
             break
         if not txt:
             break
-        txt = _deep_unescape(txt)
-        hits = list(_ICAM_TITLE.finditer(txt))
-        if not hits:
-            # no recognizable titles -> past the last page, stop
-            break
+        rows = _icam_parse_page(txt)
         new_on_page = 0
-        for i, m in enumerate(hits):
-            link = m.group(1)
-            name = _clean(_TAG.sub("", m.group(2)))
-            if not name or "sony" not in name.lower() or link in seen:
+        for r in rows:
+            if r["url"] in seen:
                 continue
-            seen.add(link)
+            seen.add(r["url"])
             new_on_page += 1
-            start = m.end()
-            end = hits[i+1].start() if i+1 < len(hits) else min(len(txt), start + 4000)
-            block = txt[start:end]
-            price = _icam_price_from_card(block)
-            in_stock = "out of stock" not in block.lower() and "outofstock" not in block.lower()
-            out.append(dict(store="icam", name=name,
-                type=classify(name, "Sony Lens"), price=price, currency="EGP",
-                in_stock=in_stock, url=link, raw_cat="Sony Lens"))
+            out.append(r)
         if new_on_page == 0:
+            if page == 1:
+                print(f"[icam] lens HTML p1: parsed 0 new "
+                      f"(len={len(txt)}, has_title={'wd-entities-title' in txt})",
+                      file=sys.stderr)
             break
         page += 1
     print(f"[icam] sony lenses via HTML: {len(out)}", file=sys.stderr)
