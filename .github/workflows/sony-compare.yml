@@ -2,9 +2,8 @@ name: Sony Egypt Price Comparison
 
 on:
   schedule:
-    - cron: '0 7 * * *'    # 10:00 Cairo during DST (Apr–Oct)
-    - cron: '0 8 * * *'    # 10:00 Cairo standard time (Oct–Apr)
-  workflow_dispatch:        # manual run (ignores the 10AM gate)
+    - cron: '0 8 * * *'    # once a day; GitHub often starts it hours late
+  workflow_dispatch:        # manual run
 
 jobs:
   run:
@@ -21,5 +20,4 @@ jobs:
           SHEET_ID:    ${{ secrets.SHEET_ID }}
           ZENROWS_KEY: ${{ secrets.ZENROWS_KEY }}
           GOOGLE_CREDS: service_account.json
-          ENFORCE_CAIRO_10AM: ${{ github.event_name == 'schedule' && '1' || '0' }}
         run: python main.py
