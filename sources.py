@@ -23,6 +23,17 @@ _retry = Retry(total=2, connect=2, read=2, backoff_factor=1,
 SESSION.mount("https://", HTTPAdapter(max_retries=_retry))
 SESSION.mount("http://", HTTPAdapter(max_retries=_retry))
 
+def _log_fail(where, url, r=None, err=None):
+    # Only logged for stores listed in LOG_FAIL_HOSTS, to keep logs short.
+    if not any(h in url for h in LOG_FAIL_HOSTS): return
+    if r is not None:
+        body = (r.text or "")[:160].replace("\n", " ")
+        print(f"[fetch] {where} -> HTTP {r.status_code} {r.headers.get('content-type','')} | {body}", file=sys.stderr)
+    else:
+        print(f"[fetch] {where} -> {type(err).__name__}: {str(err)[:160]}", file=sys.stderr)
+
+LOG_FAIL_HOSTS = ("shams-stores.com",)
+
 def _zen_json(full_url, js, premium):
     z = {"url": full_url, "apikey": ZENROWS_KEY}
     if js: z["js_render"] = "true"
@@ -30,11 +41,15 @@ def _zen_json(full_url, js, premium):
     try:
         r = SESSION.get("https://api.zenrows.com/v1/", params=z, timeout=120)
         if r.status_code == 200:
-            d = r.json()
-            if isinstance(d, (list, dict)):
-                return d
-    except Exception:
-        pass
+            try:
+                d = r.json()
+                if isinstance(d, (list, dict)):
+                    return d
+            except ValueError:
+                pass
+        _log_fail(f"zenrows js={js} premium={premium}", full_url, r=r)
+    except Exception as e:
+        _log_fail(f"zenrows js={js} premium={premium}", full_url, err=e)
     return None
 
 def _zen_text(full_url, js, premium):
@@ -57,11 +72,15 @@ def fetch_json(base_url, params=None, protected=False):
         try:
             r = SESSION.get(full, headers=HEADERS, timeout=TIMEOUT)
             if r.status_code == 200:
-                data = r.json()
-                if isinstance(data, (list, dict)):
-                    return data
-        except Exception:
-            pass
+                try:
+                    data = r.json()
+                    if isinstance(data, (list, dict)):
+                        return data
+                except ValueError:
+                    pass
+            _log_fail("direct", full, r=r)
+        except Exception as e:
+            _log_fail("direct", full, err=e)
     if ZENROWS_KEY:
         attempts = [(False, True), (True, True)] if protected else [(False, False), (True, True)]
         for js, prem in attempts:
