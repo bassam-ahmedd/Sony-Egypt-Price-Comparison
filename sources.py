@@ -217,11 +217,63 @@ def _woo_any(store, base, cats, protected=False):
                 seen.add(r.get("url")); rows.append(r)
     return rows
 
+# shams answers 403 to GitHub runners and shows a bot-check page through plain ZenRows.
+# One ZenRows call per page: JS render + premium proxy + a wait so the check page clears.
+# The rendered page wraps the JSON in HTML, so pull the JSON array out of it.
+SHAMS_ZEN_COST = 0.0
+
+def _shams_json(full_url):
+    global SHAMS_ZEN_COST
+    if not ZENROWS_KEY: return None
+    z = {"url": full_url, "apikey": ZENROWS_KEY, "js_render": "true",
+         "premium_proxy": "true", "wait": "8000"}
+    try:
+        r = requests.get("https://api.zenrows.com/v1/", params=z, timeout=180)
+    except Exception as e:
+        _log_fail("zenrows wait", full_url, err=e); return None
+    try: SHAMS_ZEN_COST += float(r.headers.get("X-Request-Cost") or 0)
+    except ValueError: pass
+    if r.status_code == 200:
+        t = r.text or ""
+        try:
+            d = json.loads(t)
+            if isinstance(d, list): return d
+        except ValueError:
+            pass
+        i, j = t.find("["), t.rfind("]")
+        if i != -1 and j > i:
+            try:
+                d = json.loads(html.unescape(re.sub(r"<[^>]+>", "", t[i:j+1])))
+                if isinstance(d, list): return d
+            except ValueError:
+                pass
+    _log_fail("zenrows wait", full_url, r=r)
+    return None
+
 def fetch_shams():
-    rows = _woo_any("shams", "https://www.shams-stores.com",
-                    ["mirrorless-cameras", "cameras", "sony-e-mount"])
-    return rows or _woo_any("shams", "https://www.shams-stores.com",
-                            ["mirrorless-cameras", "sony-e-mount"], protected=True)
+    base = "https://www.shams-stores.com/wp-json/wc/store/v1/products"
+    out, seen = [], set()
+    for cat in ["mirrorless-cameras", "sony-e-mount"]:
+        page, n = 1, 0
+        while page <= 10:
+            items = _shams_json(base + "?" + urlencode({"per_page": 100, "page": page, "category": cat}))
+            if not items: break
+            for p in items:
+                if not isinstance(p, dict) or p.get("permalink") in seen: continue
+                seen.add(p.get("permalink")); n += 1
+                cats = ", ".join(c.get("name","") for c in p.get("categories",[]))
+                price = p.get("prices",{}).get("price")
+                try: price = float(price) if price not in (None,"") else None
+                except: price = None
+                if price == 0: price = None
+                out.append(dict(store="shams", name=_clean(p.get("name")),
+                    type=classify(_clean(p.get("name")), cats), price=price, currency="EGP",
+                    in_stock=p.get("is_in_stock"), url=p.get("permalink"), raw_cat=cats))
+            if len(items) < 100: break
+            page += 1
+        print(f"[shams] category {cat}: {n} products", file=sys.stderr)
+    print(f"[shams] ZenRows cost this run: {SHAMS_ZEN_COST:g}", file=sys.stderr)
+    return out
 
 def fetch_cameratk():
     return _woo_any("cameratk", "https://cameratk.com",
