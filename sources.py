@@ -5,7 +5,7 @@ Each fetcher returns a list of dicts:
 Networking: every request tries a direct connection first, then falls back to the
 ZenRows proxy (if ZENROWS_KEY is set) so a flaky CI runner network can't drop a store.
 """
-import re, os, json, html, requests
+import re, os, sys, json, html, requests
 from urllib.parse import urlencode
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -161,6 +161,9 @@ def woo(store, base, *, category=None, brand=None, protected=False):
         if brand:    params["brand"] = brand
         items = fetch_json(f"{base}/wp-json/wc/store/v1/products", params, protected=protected)
         if not isinstance(items, list) or not items:
+            print(f"[{store}] category={category} brand={brand} page={page}: "
+                  f"{type(items).__name__} {str(items)[:150] if not isinstance(items, list) else 'empty'}",
+                  file=sys.stderr)
             break
         for p in items:
             if not isinstance(p, dict): continue
@@ -175,17 +178,35 @@ def woo(store, base, *, category=None, brand=None, protected=False):
                 price=price, currency="EGP",
                 in_stock=p.get("is_in_stock"),
                 url=p.get("permalink"), raw_cat=cats))
-        if len(items) < 100: break
+        if len(items) < 100 or page >= 30: break
         page += 1
     return out
 
+# shams and cameratk returned no data from Dec 3 2026 with category IDs 116/167 and 43/49.
+# Try the stores' current category slugs (from their menus), log what each returns,
+# and try shams directly before ZenRows (its Store API answered a plain request).
+def _woo_any(store, base, cats, protected=False):
+    rows, seen = [], set()
+    for c in cats:
+        try:
+            got = woo(store, base, category=c, protected=protected)
+        except Exception as e:
+            print(f"[{store}] category {c} failed: {e}", file=sys.stderr); continue
+        print(f"[{store}] category {c}: {len(got)} products", file=sys.stderr)
+        for r in got:
+            if r.get("url") not in seen:
+                seen.add(r.get("url")); rows.append(r)
+    return rows
+
 def fetch_shams():
-    return (woo("shams", "https://www.shams-stores.com", category=116, protected=True) +
-            woo("shams", "https://www.shams-stores.com", category=167, protected=True))
+    rows = _woo_any("shams", "https://www.shams-stores.com",
+                    ["mirrorless-cameras", "cameras", "sony-e-mount"])
+    return rows or _woo_any("shams", "https://www.shams-stores.com",
+                            ["mirrorless-cameras", "sony-e-mount"], protected=True)
 
 def fetch_cameratk():
-    return (woo("cameratk", "https://cameratk.com", category=43) +
-            woo("cameratk", "https://cameratk.com", category=49))
+    return _woo_any("cameratk", "https://cameratk.com",
+                    ["mirrorless-cameras", "cameras", "sony-e", "lenses"])
 
 def fetch_elfakharany():
     return woo("elfakharany", "https://elfakharanydigital.com", brand=241)
